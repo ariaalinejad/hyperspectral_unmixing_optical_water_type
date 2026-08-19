@@ -1,0 +1,22 @@
+[project]
+name = "unmixing-for-owt"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy<2",
+    "matplotlib",
+    "earthaccess",
+    "xarray>=2026.7.0",
+    "netcdf4>=1.7.4",
+    "torch>=2.13.0",
+    "spams>=2.6.5.4",
+    "tqdm>=4.70.0",
+    "scipy>=1.17.1",
+    "setuptools<81",
+]
+
+[tool.uv]
+build-constraint-dependencies = ["setuptools<60"]
+environments = ["sys_platform == 'linux'"]
