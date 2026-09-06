@@ -8,157 +8,28 @@ import xarray as xr
 import matplotlib.pyplot as plt
 from matplotlib.path import Path
 
+import config
 
 # %% definitions and configurations
 
-target = 'baltic_sea' # 'belgium' or 'mediterranean'
+# target, ROI, dates, products and flag lists all live in config.py
+target = config.target
+products = config.products
+download_products = config.download_products
+save_reject_flags = config.save_reject_flags
+target_latitude = config.target_latitude
+target_longitude = config.target_longitude
+roi_box = config.roi_box
+date_list = config.date_list
+download_path = config.dataset_path
+figure_dir = config.figure_dir
 
-download_path = '/home/ariaa/smallSatLab/data/PACE' # path to download pace data to
+# set True to re-process granules whose *_water.nc output already exists. Needed
+# whenever save_reject_flags changes, since the saved output depends on it.
+# NB: set back to False once done, otherwise every run re-pulls ~750 MB/granule.
+overwrite_existing = False
 
-pace_data_format = 'l2' # 'l1b' or 'l2' data to download
-
-# Which L2 product to pull, as short_name / version / variables to keep.
-#
-# SFREFL is a land-oriented surface reflectance product: it does not run the
-# ocean-colour atmospheric correction, so over dark water `rhos` is dominated by
-# residual aerosol path reflectance (median 0.016 at 865nm and 0.008 at 1618nm,
-# where real water is ~0). Use AOP for anything water-leaving -- `Rrs` there is
-# the properly corrected, vicariously calibrated quantity.
-#
-# AOP and IOP granules are published at the same timestamps as SFREFL, so the
-# granule picker below returns matched scenes across all three.
-products = {
-    'SFREFL': ('PACE_OCI_L2_SFREFL', '3.1', ['rhos']),
-    'AOP':    ('PACE_OCI_L2_AOP',    '3.2', ['Rrs', 'avw']),
-    # aph is hyperspectral (17 bands); CDOM+detritus and particle backscatter are
-    # published as a value at 442nm plus a spectral slope, not as full spectra
-    'IOP':    ('PACE_OCI_L2_IOP',    '3.2', ['aph', 'adg_442', 'adg_s',
-                                             'bbp_442', 'bbp_s']),
-    # chlorophyll concentration proper, rather than the aph absorption proxy
-    'BGC':    ('PACE_OCI_L2_BGC',    '3.2', ['chlor_a', 'carbon_phyto', 'poc']),
-}
-product = 'AOP'
-
-short_name, version, keep_variables = products[product]
-
-# Bands nearest these are kept even for masked-out pixels, so land and cloud can
-# be rendered as a true-colour backdrop beneath the abundance maps rather than
-# appearing as blank holes. Roughly the sRGB primaries.
-rgb_targets = (645.0, 555.0, 470.0)  # red, green, blue in nm
-
-# l2_flags to reject when building the "usable water" mask.
-# These are all quality / cloud / glint / geometry problems.
-#
-# NB: water-type flags are deliberately NOT in this list. TURBIDW, COCCOLITH,
-# CHLWARN and COASTZ mark real, physically interesting ocean water types --
-# they are exactly what we want to unmix, so rejecting them would throw away
-# the signal we are looking for.
-reject_flags = [
-    'ATMFAIL',      # atmospheric correction failed
-    'LAND',         # land pixel
-    'CLDICE',       # cloud or ice
-    'HIGLINT',      # high sun glint
-    'HILT',         # very high or saturated radiance
-    'HISATZEN',     # high satellite zenith angle
-    'HISOLZEN',     # high solar zenith angle
-    'STRAYLIGHT',   # stray light contamination (cloud/land adjacency)
-    'SEAICE',       # sea ice
-    'NAVFAIL',      # navigation failure
-    'MAXAERITER',   # aerosol iteration limit hit -- marginal correction
-    'ATMWARN',      # atmospheric correction warning
-    'BOWTIEDEL',    # bowtie-deleted pixel
-    'PRODFAIL',     # product generation failure
-    'FILTER',       # pixel removed by the L2 filter
-]
-
-# set True to re-process granules whose *_water.nc output already exists.
-# needed whenever reject_flags changes, since the saved output depends on it.
-# NB: set this back to False once the re-download is done, otherwise every run
-# re-pulls ~750 MB per granule.
-overwrite_existing = True
-
-
-# a granule must cover at least this fraction of the best coverage available that
-# month before its cloud cover is considered. 1.0 always takes the widest swath
-# and ignores cloud; 0.0 ignores coverage and picks purely on cloud.
-min_coverage_frac = 0.8
-
-
-if target == 'belgium':
-    target_latitude = 51.4586389
-    target_longitude= 2.6763889
-
-    roi_box = None  # no region of interest, rank on cloud alone
-
-    date_list = [
-                '2025-01-01',
-                '2025-02-01',
-                '2025-03-01',
-                '2025-04-01',
-                '2025-05-01',
-                '2025-06-01',
-                '2025-07-01',
-                '2025-08-01',
-                '2025-09-01',
-                '2025-10-01',
-                '2025-11-01',
-                '2025-12-01',
-                ] # one from each month of 2025
-    download_path = os.path.join(download_path, 'belguim_owt_dataset') # path to download pace data to
-elif target == 'mediterranean':
-    target_latitude = 38.0382222
-    target_longitude= 12.4236389
-
-    # (lon_min, lon_max, lat_min, lat_max) enclosing the whole basin. Granules are
-    # ranked by how much of this they cover, so that a swath merely clipping the
-    # target with one corner loses to one that spans the sea.
-    roi_box = (-6.0, 36.5, 30.0, 46.0)
-
-    date_list = [
-                '2025-01-01',
-                '2025-02-01',
-                '2025-03-01',
-                '2025-04-01',
-                '2025-05-01',
-                '2025-06-01',
-                '2025-07-01',
-                '2025-08-01',
-                '2025-09-01',
-                '2025-10-01',
-                '2025-11-01',
-                '2025-12-01',
-                ] # one from each month of 2025
-    download_path = os.path.join(download_path, 'mediterranean_owt_dataset')
-elif target == 'baltic_sea':
-    target_latitude = 55.0
-    target_longitude= 13.0
-
-    roi_box = (9.0, 30.0, 53.0, 66.0) # (lon_min, lon_max, lat_min, lat_max) enclosing the whole basin
-
-    date_list = [
-                '2025-01-01',
-                '2025-02-01',
-                '2025-03-01',
-                '2025-04-01',
-                '2025-05-01',
-                '2025-06-01',
-                '2025-07-01',
-                '2025-08-01',
-                '2025-09-01',
-                '2025-10-01',
-                '2025-11-01',
-                '2025-12-01',
-                '2026-08-25', # single capture of 2026 algae bloom
-                ] # one from each month of 2025
-    download_path = os.path.join(download_path, 'baltic_sea_owt_dataset')
-else:
-    print(f'[ERROR] - Target {target} not recognized. Please choose a valid target.')
-
-# keep each product in its own subdirectory so Rrs, IOP and rhos scenes for the
-# same granule never mix
-download_path = os.path.join(download_path, product)
-
-# %% funcitons
+# %% functions
 
 def _granule_polygon(result):
     '''(N, 2) array of (longitude, latitude) for a granule's spatial footprint.'''
@@ -177,43 +48,26 @@ def _roi_grid(roi_box, spacing=0.25):
 
 
 def select_best_granule(results, target_latitude, target_longitude, roi_box=None,
-                        min_coverage_frac=0.8, verbose=True):
+                        verbose=True):
     '''
-    Pick the granule that best covers the region of interest with the fewest clouds.
+    For each day, pick the granule with best ROI coverage. Then pick the day
+    with the lowest cloud cover among those daily winners.
 
-    CMR's UMM-G metadata carries a per-granule `CloudCover` percentage and the
-    footprint polygon, so both criteria are free -- no download required. Over a
-    whole-month search, choosing the clearest granule rather than a fixed calendar
-    date cuts expected cloud cover by 20-35 percentage points.
-
-    Cloud alone is not enough, though. Requiring only that the footprint contain
-    the target point is satisfied by a swath that clips the target with one
-    corner, which yields a scene that is almost entirely off-region. So when
-    `roi_box` is given, granules are first ranked by how much of that box they
-    cover, and only those within `min_coverage_frac` of the best available
-    coverage compete on cloud.
-
-    Coverage is measured by sampling a regular grid over the box and counting how
-    many points fall inside the footprint. The box may include land -- that adds
-    a roughly constant offset to every granule, so the *ranking* is unaffected.
-
-    Granules with no CloudCover reported are ineligible (treating a missing value
-    as 0 would make them win every time). If that leaves nothing, fall back to the
-    most-centered granule so a month can never come back empty.
+    For each calendar day in the search results, selects the granule that covers
+    the most of the region of interest (or contains the target point if roi_box
+    is None). Then, returns the granule from the day with the lowest cloud cover.
 
     Parameters
     ----------
     results : list
         earthaccess search results for one time window.
     target_latitude, target_longitude : float
-        The point the granule must cover, and the fallback centering reference.
+        The point the granule must cover, and the reference for calculating coverage.
     roi_box : (lon_min, lon_max, lat_min, lat_max), optional
-        Region the granule should span. None ranks on cloud alone, requiring only
-        that the footprint contain the target point.
-    min_coverage_frac : float
-        Coverage threshold, as a fraction of the best coverage seen that month.
+        Region to measure coverage over. None means coverage is 1.0 for any
+        granule containing the target point.
     verbose : bool
-        Print what was chosen and how many granules were in contention.
+        Print what was chosen.
 
     Returns
     -------
@@ -222,55 +76,80 @@ def select_best_granule(results, target_latitude, target_longitude, roi_box=None
     '''
     roi_points = None if roi_box is None else _roi_grid(roi_box)
 
-    eligible, cloud, coverage = [], [], []
+    # Group granules by day
+    by_day = {}
     for j, result in enumerate(results):
         cc = result['umm'].get('CloudCover')
         if cc is None:
             continue
+
         footprint = Path(_granule_polygon(result))
         if not footprint.contains_point((target_longitude, target_latitude)):
             continue
-        eligible.append(j)
-        cloud.append(float(cc))
-        coverage.append(1.0 if roi_points is None
-                        else footprint.contains_points(roi_points).mean())
 
-    if eligible:
-        cloud = np.array(cloud)
-        coverage = np.array(coverage)
-        wide_enough = coverage >= min_coverage_frac * coverage.max()
+        # Extract date (YYYY-MM-DD)
+        date_str = result['umm']['TemporalExtent']['RangeDateTime']['BeginningDateTime'][:10]
 
-        # among the granules that span enough of the region, take the clearest
-        pick = np.flatnonzero(wide_enough)[np.argmin(cloud[wide_enough])]
-        if verbose:
-            print(f'[INFO] - {len(eligible)}/{len(results)} granules contain the target, '
-                  f'{wide_enough.sum()} cover >={min_coverage_frac:.0%} of the best '
-                  f'coverage; chose {coverage[pick]:.1%} coverage at '
-                  f'{cloud[pick]:.1f}% cloud')
-        return eligible[pick]
+        coverage = 1.0 if roi_points is None else footprint.contains_points(roi_points).mean()
 
-    # nothing reported cloud cover, or nothing contained the target -- rank by
-    # how centered the target is in the footprint instead
-    # https://stackoverflow.com/questions/4609846/find-point-which-sum-of-distances-to-set-of-other-points-is-minimal
-    print('[WARN] - no granule with cloud cover contains the target, '
-          'falling back to the most centered granule')
-    scores = np.array([
-        np.hypot(*(_granule_polygon(r) - [target_longitude, target_latitude]).T).sum()
-        for r in results
-    ])
-    return int(np.argmin(scores))
+        if date_str not in by_day:
+            by_day[date_str] = []
+        by_day[date_str].append((j, float(cc), coverage))
+
+    if not by_day:
+        # Fallback: pick the most centered granule
+        print('[WARN] - no granule with cloud cover contains the target, '
+              'falling back to the most centered granule')
+        scores = np.array([
+            np.hypot(*(_granule_polygon(r) - [target_longitude, target_latitude]).T).sum()
+            for r in results
+        ])
+        return int(np.argmin(scores))
+
+    # For each day, pick the granule with best coverage (tiebreak by lowest cloud)
+    daily_best = {}
+    for day, granules in by_day.items():
+        best_idx, best_cloud, best_coverage = max(granules, key=lambda x: (x[2], -x[1]))
+        daily_best[day] = (best_idx, best_cloud, best_coverage)
+
+    # Pick the day with lowest cloud cover
+    day_with_min_cloud = min(daily_best.items(), key=lambda x: x[1][1])
+    pick_idx, pick_cloud, pick_coverage = day_with_min_cloud[1]
+
+    if verbose:
+        print(f'[INFO] - chose day {day_with_min_cloud[0]} with {pick_coverage:.1%} coverage at {pick_cloud:.1f}% cloud')
+
+    return pick_idx
 
 
-def extract_water_pixels(pace_full_file, reject_flags=reject_flags, verbose=True):
+def sibling_granule(short_name, version, stem, tspan, bbox):
+    '''
+    The granule of another product suite covering the same acquisition.
+
+    AOP, IOP and BGC are published from the same L2 scene, so the file names
+    share a `PACE_OCI.<timestamp>` stem. Matching on that stem is what guarantees
+    the three products describe identical pixels -- a search by time and place
+    alone would happily return a neighbouring granule.
+
+    Returns None if the suite has no granule for this acquisition.
+    '''
+    for result in earthaccess.search_data(short_name=short_name, version=version,
+                                          temporal=tspan, bounding_box=bbox):
+        if os.path.basename(result.data_links()[0]).startswith(stem):
+            return result
+    return None
+
+
+def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box=None, verbose=True):
     '''
     Build a boolean "usable water" mask for a PACE OCI L2 file using the standard
-    ocean-color `l2_flags` bitmask stored in the `geophysical_data` group
-    (the same flag scheme used across NASA OBPG/SeaDAS L2 products).
+    ocean-color `l2_flags` bitmask stored in the `geophysical_data` group.
 
-    A pixel is kept if none of the bits named in `reject_flags` are set. Flag
-    names are resolved against the file's own `flag_meanings` / `flag_masks`
-    attributes, so any name not present in this product is skipped with a
-    warning rather than silently mismatching a bit.
+    A pixel is kept if none of the bits named in `reject_flags` are set. If roi_box
+    is given, only the spatial region within that bounding box is kept.
+
+    Flag names are resolved against the file's own `flag_meanings` / `flag_masks`
+    attributes, so any name not present in this product is skipped with a warning.
 
     Parameters
     ----------
@@ -278,19 +157,21 @@ def extract_water_pixels(pace_full_file, reject_flags=reject_flags, verbose=True
         Path to a downloaded PACE L2 netCDF file (or the list returned by
         earthaccess.download(), in which case the first entry is used).
     reject_flags : list of str
-        Flag names to reject. Defaults to the module-level `reject_flags`.
+        Flag names to reject. Defaults to the module-level `save_reject_flags`.
+    roi_box : (lon_min, lon_max, lat_min, lat_max), optional
+        If given, only keep pixels within this bounding box.
     verbose : bool
         Print a per-flag breakdown of how many pixels each flag removes.
 
     Returns
     -------
     water_mask : numpy.ndarray of bool
-        True where the pixel is usable water, same shape as l2_flags.
+        True where the pixel is usable water.
     l2_flags : numpy.ndarray of int32
-        The raw flag field, returned so it can be stored alongside the
-        reflectance and the mask can be recomputed later without re-downloading.
+        The raw flag field.
+    roi_slice : tuple of slices, or None
+        Row and column slices to extract only the ROI region from the full granule.
     '''
-
 
     if isinstance(pace_full_file, (list, tuple)):
         pace_full_file = pace_full_file[0]
@@ -300,6 +181,25 @@ def extract_water_pixels(pace_full_file, reject_flags=reject_flags, verbose=True
         l2_flags = np.asarray(flags_var[:]).astype(np.int32)
         flag_meanings = flags_var.flag_meanings.split()
         flag_masks = np.asarray(flags_var.flag_masks)
+
+        roi_slice = None
+        if roi_box is not None:
+            latitude = np.asarray(ds.groups['navigation_data'].variables['latitude'][:])
+            longitude = np.asarray(ds.groups['navigation_data'].variables['longitude'][:])
+
+            lon_min, lon_max, lat_min, lat_max = roi_box
+            roi_mask = (
+                (longitude >= lon_min) & (longitude <= lon_max) &
+                (latitude >= lat_min) & (latitude <= lat_max)
+            )
+
+            rows, cols = np.where(roi_mask)
+            if len(rows) > 0:
+                row_slice = slice(rows.min(), rows.max() + 1)
+                col_slice = slice(cols.min(), cols.max() + 1)
+                roi_slice = (row_slice, col_slice)
+
+                l2_flags = l2_flags[roi_slice]
 
     name_to_bit = dict(zip(flag_meanings, flag_masks))
 
@@ -325,22 +225,19 @@ def extract_water_pixels(pace_full_file, reject_flags=reject_flags, verbose=True
         print(f'[INFO] - kept {water_mask.sum()} / {total} pixels '
               f'({100 * water_mask.mean():.2f}%) as usable water')
 
-    return water_mask, l2_flags
+    return water_mask, l2_flags, roi_slice
 
 
-def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_dir=None,
-                            keep_variables=keep_variables, complevel=4):
+def save_masked_reflectance(pace_full_file, water_mask, product, l2_flags=None,
+                            roi_slice=None, output_dir=None, complevel=4):
     '''
     Extract the geophysical variables of interest from a PACE OCI L2 file, apply
     the water mask (rejected pixels set to NaN), and write the result to a
-    compressed netCDF file via xarray.
+    compressed netCDF file via xarray. If roi_slice is provided, crop the data
+    to only that spatial region.
 
     Works for any of the OBPG L2 suites -- SFREFL (`rhos`), AOP (`Rrs`) or IOP
     (`aph`, `adg`, `bbp`) -- since they share the group layout and flag scheme.
-
-    The raw `l2_flags` field is stored alongside the data so the mask can be
-    recomputed with a different set of reject_flags later, without having to
-    re-download the source granule.
 
     Parameters
     ----------
@@ -349,14 +246,16 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
         earthaccess.download(), in which case the first entry is used).
     water_mask : numpy.ndarray of bool
         Mask from extract_water_pixels(), True where the pixel is usable water.
+    product : str
+        Key into `products`, naming which suite this file belongs to. Selects the
+        variables to keep and is recorded in the output attrs.
     l2_flags : numpy.ndarray, optional
         Raw flag field from extract_water_pixels(), saved into the output.
+    roi_slice : tuple of slices, optional
+        Row and column slices from extract_water_pixels() to crop to ROI region.
     output_dir : str, optional
         Directory to write the compressed file to. Defaults to the same
         directory as pace_full_file.
-    keep_variables : list of str
-        Names in the `geophysical_data` group to mask and save. Any name absent
-        from the product is skipped with a warning.
     complevel : int
         zlib compression level passed to xarray's to_netcdf encoding.
 
@@ -367,6 +266,8 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
     '''
     if isinstance(pace_full_file, (list, tuple)):
         pace_full_file = pace_full_file[0]
+
+    keep_variables = products[product][2]
 
     with xr.open_dataset(pace_full_file, group='geophysical_data') as geo_ds, \
          xr.open_dataset(pace_full_file, group='navigation_data') as nav_ds, \
@@ -381,7 +282,20 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
         if not present:
             raise KeyError(f'none of {keep_variables} found in {pace_full_file}')
 
-        data_vars = {name: geo_ds[name] for name in present}
+        # Slice to ROI if provided
+        if roi_slice is not None:
+            # Get the actual dimension names from the first variable
+            first_var = geo_ds[present[0]]
+            dim_rows, dim_cols = first_var.dims[:2]
+            isel_dict = {dim_rows: roi_slice[0], dim_cols: roi_slice[1]}
+
+            data_vars = {name: geo_ds[name].isel(isel_dict) for name in present}
+            latitude = nav_ds['latitude'].isel(isel_dict)
+            longitude = nav_ds['longitude'].isel(isel_dict)
+        else:
+            data_vars = {name: geo_ds[name] for name in present}
+            latitude = nav_ds['latitude']
+            longitude = nav_ds['longitude']
 
         # Products disagree on what the band dimension is called -- SFREFL `rhos`
         # uses `wavelength_3d`, AOP `Rrs` uses `wavelength`. Standardise on
@@ -390,7 +304,8 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
 
         # keep the raw flags so the mask can be redefined later without re-downloading
         if l2_flags is not None:
-            flags_da = xr.DataArray(l2_flags, dims=geo_ds[present[0]].dims[:2])
+            first_var = data_vars[present[0]]
+            flags_da = xr.DataArray(l2_flags, dims=first_var.dims[:2])
             # carry flag_meanings / flag_masks so the saved field is self-describing
             flags_da.attrs.update(geo_ds['l2_flags'].attrs)
             data_vars['l2_flags'] = flags_da
@@ -398,19 +313,15 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
         out_ds = xr.Dataset(
             data_vars,
             coords={
-                'latitude': (nav_ds['latitude'].dims, nav_ds['latitude'].values),
-                'longitude': (nav_ds['longitude'].dims, nav_ds['longitude'].values),
+                'latitude': (latitude.dims, latitude.values),
+                'longitude': (longitude.dims, longitude.values),
             },
         )
-        out_ds.attrs['reject_flags'] = ' '.join(reject_flags)
+        out_ds.attrs['reject_flags'] = ' '.join(save_reject_flags)
         out_ds.attrs['product'] = product
 
         for dim in band_dims:
             n = out_ds.sizes[dim]
-            # sensor_band_parameters carries several band tables of different
-            # lengths (AOP has a 286-band `wavelength` alongside the 172-band
-            # `wavelength_3d` that Rrs actually uses), so match on length rather
-            # than on name
             values = None
             if dim in geo_ds.coords and geo_ds[dim].size == n:
                 values = geo_ds[dim].values
@@ -426,33 +337,9 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
             if dim != 'wavelength_3d':
                 out_ds = out_ds.rename({dim: 'wavelength_3d'})
 
-        # Apply the water mask, but keep the three RGB bands everywhere. Rejected
-        # pixels (land, cloud, glint) then still carry enough to render a
-        # true-colour backdrop under the abundance maps, instead of being a blank
-        # white hole. The spectral bands are still NaN there, so
-        # filter_valid_spectra -- which requires *every* band in range to be
-        # finite -- keeps excluding them from the fit.
-        mask_da = xr.DataArray(water_mask, dims=geo_ds[present[0]].dims[:2])
-        rgb_wavelengths = []
-        if 'wavelength_3d' in out_ds.coords:
-            wl = out_ds['wavelength_3d'].values
-            rgb_idx = [int(np.argmin(np.abs(wl - t))) for t in rgb_targets]
-            rgb_wavelengths = [float(wl[i]) for i in rgb_idx]
-            band_keep = np.zeros(len(wl), dtype=bool)
-            band_keep[rgb_idx] = True
-            band_keep_da = xr.DataArray(band_keep, dims=['wavelength_3d'])
-
+        mask_da = xr.DataArray(water_mask, dims=out_ds[present[0]].dims[:2])
         for name in present:
-            var = out_ds[name]
-            if 'wavelength_3d' in var.dims and rgb_wavelengths:
-                out_ds[name] = var.where(mask_da | band_keep_da)
-            else:
-                out_ds[name] = var.where(mask_da)
-
-        if rgb_wavelengths:
-            # record which bands survive masking, so the plotting code does not
-            # have to rediscover them
-            out_ds.attrs['rgb_wavelengths'] = rgb_wavelengths
+            out_ds[name] = out_ds[name].where(mask_da)
 
         if output_dir is None:
             output_dir = os.path.dirname(pace_full_file)
@@ -463,6 +350,52 @@ def save_masked_reflectance(pace_full_file, water_mask, l2_flags=None, output_di
         out_ds.to_netcdf(output_path, encoding=encoding)
 
     return output_path
+
+
+def plot_rgb_composite(water_nc_file, figure_dir, bands_nm=(645.0, 555.0, 440.0),
+                       high_pct=99.0, gamma=0.5):
+    '''
+    Quicklook RGB of a saved AOP scene, shown and written next to the data.
+
+    Rrs at 645/555/440 nm is the usual OCI true-colour triple. All three channels
+    share one scale, running from 0 to the `high_pct` percentile over the whole
+    cube -- 0 is the physically right floor for a reflectance, and a shared
+    ceiling keeps the channels' relative magnitudes, which is what carries the
+    colour. Stretching each channel to its own range instead makes CDOM-rich
+    water come out violet, by lifting the genuinely dark blue band to match green.
+
+    `gamma` < 1 then lifts the mid-tones. Water is dark, so without it the scene
+    is nearly black; it is the difference between a flat wash and being able to
+    see blooms and sediment plumes.
+
+    Masked pixels (land, cloud, failed retrievals) are NaN in the saved file and
+    render black.
+    '''
+    ds = xr.open_dataset(water_nc_file)
+    wavelengths = ds['wavelength_3d'].values
+
+    rgb = np.stack([ds['Rrs'].values[:, :, int(np.argmin(np.abs(wavelengths - nm)))]
+                    for nm in bands_nm], axis=-1)
+
+    finite = np.isfinite(rgb)
+    high = np.nanpercentile(rgb[finite], high_pct) if finite.any() else 1.0
+    out = np.clip(rgb / high, 0, 1) ** gamma if high > 0 else np.zeros_like(rgb)
+    out[~finite] = 0.0
+
+    base = os.path.basename(water_nc_file).replace('_water.nc', '')
+    plt.figure(figsize=(8, 8))
+    plt.title(f'RGB {"/".join(f"{nm:.0f}" for nm in bands_nm)} nm\n{base}', fontsize=9)
+    plt.imshow(out)
+    plt.axis('off')
+    plt.tight_layout()
+
+    rgb_dir = os.path.join(figure_dir, 'rgb')
+    os.makedirs(rgb_dir, exist_ok=True)
+    rgb_path = os.path.join(rgb_dir, f'{base}_rgb.png')
+    plt.savefig(rgb_path, dpi=130, bbox_inches='tight')
+    plt.show()
+    print(f'[INFO] - Saved RGB composite to {rgb_path}')
+    return rgb_path
 
 
 # %% main
@@ -490,9 +423,13 @@ def main():
         tspan = (datetime_range_list[i][0], datetime_range_list[i][1])
         bbox = (target_longitude-1, target_latitude-1, target_longitude+1, target_latitude+1)
 
+        # the first product picks the granule; the rest follow its timestamp
+        lead_product = download_products[0]
+        lead_short_name, lead_version, _ = products[lead_product]
+
         results = earthaccess.search_data(
-            short_name=short_name,
-            version=version,
+            short_name=lead_short_name,
+            version=lead_version,
             temporal=tspan,
             bounding_box=bbox,
         )
@@ -503,35 +440,50 @@ def main():
             continue
 
         best_capture_idx = select_best_granule(results, target_latitude, target_longitude,
-                                               roi_box=roi_box,
-                                               min_coverage_frac=min_coverage_frac)
+                                               roi_box=roi_box)
+        stem = os.path.basename(results[best_capture_idx].data_links()[0]).split('.L2.')[0]
 
-        # download data if file does not already exist
-        filename = os.path.basename(results[best_capture_idx].data_links()[0])[:-3]+"_water.nc"
-        local_filepath = os.path.join(download_path, filename)
+        for product in download_products:
+            short_name, version, _ = products[product]
+            granule = (results[best_capture_idx] if product == lead_product
+                       else sibling_granule(short_name, version, stem, tspan, bbox))
+            if granule is None:
+                print(f'[WARN] - no {product} granule for {stem}, skipping.')
+                continue
 
-        if os.path.exists(local_filepath) and not overwrite_existing:
-            print(f'[INFO] - {filename} already exists, skipping download.')
-            continue
-        else:
-            full_pace_file = earthaccess.download(results[best_capture_idx], local_path=download_path) # take the capture where the target lat-lon is most centered
+            product_path = os.path.join(download_path, product)
+            filename = os.path.basename(granule.data_links()[0])[:-3] + '_water.nc'
 
-        # extract usable water pixels (rejects cloud, glint, bad geometry, ...)
-        water_mask, l2_flags = extract_water_pixels(full_pace_file)
-        plt.figure()
-        plt.title(f'Water Mask for {filename}')
-        plt.imshow(water_mask)
-        plt.colorbar()
-        plt.show()
+            if os.path.exists(os.path.join(product_path, filename)) and not overwrite_existing:
+                print(f'[INFO] - {filename} already exists, skipping download.')
+                continue
+            full_pace_file = earthaccess.download(granule, local_path=product_path)
 
-        # extract the surface reflectance data, apply the water mask, and save it compressed
-        output_path = save_masked_reflectance(full_pace_file, water_mask, l2_flags=l2_flags, output_dir=download_path)
-        print(f'[INFO] - Saved water-masked reflectance to {output_path}')
+            # Each product computes its own ROI slice from its own navigation
+            # data. The three share a granule grid so the slices come out
+            # identical, and doing it per product keeps every file internally
+            # consistent without plumbing a slice between them.
+            water_mask, l2_flags, roi_slice = extract_water_pixels(full_pace_file,
+                                                                   roi_box=roi_box)
+            if product == lead_product:
+                plt.figure()
+                plt.title(f'Water Mask for {filename}')
+                plt.imshow(water_mask)
+                plt.colorbar()
+                plt.show()
 
-        # delete the original full-size netcdf now that the compressed water-only copy is saved
-        original_file = full_pace_file[0] if isinstance(full_pace_file, (list, tuple)) else full_pace_file
-        os.remove(original_file)
-        print(f'[INFO] - Deleted original file {original_file}')
+            output_path = save_masked_reflectance(full_pace_file, water_mask, product,
+                                                  l2_flags=l2_flags, roi_slice=roi_slice,
+                                                  output_dir=product_path)
+            print(f'[INFO] - Saved masked {product} to {output_path}')
+
+            if product == 'AOP':
+                plot_rgb_composite(output_path, figure_dir)
+
+            # drop the full-size netcdf now that the compressed copy is saved
+            original_file = (full_pace_file[0] if isinstance(full_pace_file, (list, tuple))
+                             else full_pace_file)
+            os.remove(original_file)
 
 
 # Allow running in both script and interactive environments

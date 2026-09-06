@@ -2,30 +2,18 @@
 Subset selection of spectra for Archetypal Analysis.
 
 AA endmembers are extreme points of the data cloud, but a uniform random
-subsample is dominated by the bulk of the distribution and rarely contains the
-extremes -- so a small random subset gives poor endmembers while a large one is
-slow. select_spectra() picks a small subset that covers the extremes while
-keeping enough interior density to stay representative.
+subsample is dominated by the bulk of the distribution and rarely contains the extremes. select_spectra() picks a small subset that covers the extremes while keeping enough interior density to stay representative.
 
-Note on distance: selection operates on L2-normalised spectra. On the unit
-sphere ||a - b||^2 = 2 - 2*cos(theta), so the spectral angle and the Euclidean
-distance induce the *same ordering*. Cosine distance (1 - a.b) is therefore used
-throughout -- it is one BLAS call and avoids a pointless arccos.
 '''
 
 import numpy as np
 
+import config
 
 # %% preprocessing
 
-def band_mask(wavelengths, band_range=(400.0, 700.0)):
-    """
-    Boolean mask over bands, keeping band_range inclusive. None keeps everything.
-
-    Defaults to 400-700 nm because that is where the water-constituent signal
-    lives. Outside it the retrievals are mostly noise: on PACE AOP Rrs, 40% of
-    spectra go negative at 346 nm and 45% at 719 nm, against <1% at 442 nm.
-    """
+def band_mask(wavelengths, band_range=config.band_range):
+    """Boolean mask over bands, keeping band_range inclusive. None keeps everything."""
     wavelengths = np.asarray(wavelengths)
     if band_range is None:
         return np.ones(len(wavelengths), dtype=bool)
@@ -34,17 +22,10 @@ def band_mask(wavelengths, band_range=(400.0, 700.0)):
 
 
 def filter_valid_spectra(X, wavelengths=None, swir_thresh=None, pct=(0.5, 99.5),
-                         band_range=(400.0, 700.0)):
+                         band_range=config.band_range):
     '''
-    Drop unusable spectra before selection or fitting.
-
-    The bulk of the cloud/glint rejection is done upstream by the l2_flags mask
-    in download_pace.py; this is the residual pass for what those flags miss.
-
-    Validity is judged only over `band_range`, not the full spectrum. Retrieval
-    noise outside the visible would otherwise dominate the verdict -- testing
-    non-negativity across all 172 AOP bands rejects 57% of otherwise good water
-    spectra purely on UV and red-edge noise, against 15% when judged on 400-700 nm.
+    Drop unusable spectra before selection or fitting. The bulk of the cloud and glint rejection is done upstream by the l2_flags mask in download_pace.py;
+    this is the residual pass for what those flags miss.
 
     Parameters
     ----------
@@ -53,11 +34,8 @@ def filter_valid_spectra(X, wavelengths=None, swir_thresh=None, pct=(0.5, 99.5),
     wavelengths : (L,) array, optional
         Required if swir_thresh or band_range is given.
     swir_thresh : float, optional
-        Reject spectra whose reflectance at 1618 nm or 2131 nm exceeds this.
-        Water is essentially black in the SWIR, so a non-zero value there means
-        thin cloud or haze that CLDICE did not catch. ~0.01 is sensible for
-        SFREFL `rhos`; None disables the test, and it must be None for AOP `Rrs`,
-        which stops at 719 nm and has no SWIR bands to test.
+        Reject spectra whose reflectance at 1618 nm or 2131 nm exceeds this --
+        water is essentially black there, so a non-zero value means thin cloud CLDICE did not catch. None disables, and is required for AOP `Rrs`.
     pct : (low, high)
         Percentile range of L2 norm to keep, removing cloud shadow (too dark)
         and residual saturation (too bright). None disables.
@@ -79,8 +57,8 @@ def filter_valid_spectra(X, wavelengths=None, swir_thresh=None, pct=(0.5, 99.5),
         bands = band_mask(wavelengths, band_range)
 
     # only ever compare non-NaN rows, so NaN never reaches a comparison
-    keep = ~np.isnan(X[:, bands]).any(axis=1)          # masked / no-data pixels
-    keep[keep] &= (X[np.ix_(keep, bands)] >= 0).all(axis=1)  # negative retrievals
+    keep = ~np.isnan(X[:, bands]).any(axis=1)                 # masked / no-data
+    keep[keep] &= (X[np.ix_(keep, bands)] >= 0).all(axis=1)   # negative retrievals
 
     if swir_thresh is not None:
         if wavelengths is None:
@@ -111,18 +89,15 @@ def normalize(X):
 
 def _farthest_indices(Xn, k, start=None):
     '''
-    Farthest-point (Gonzalez / MaxMin) sampling on the unit sphere.
-
-    Each pick maximises the *minimum* cosine distance to everything already chosen.
-
-    O(k*N*L), one gemv per pick.
+    Farthest-point (Gonzalez / MaxMin) sampling on the unit sphere: each pick
+    maximises the *minimum* cosine distance to everything already chosen.
     '''
     N = Xn.shape[0]
     k = min(k, N)
 
     if start is None:
-        # deterministic seed: the spectrum whose direction is farthest from the
-        # mean direction, rather than an arbitrary pixel
+        # deterministic seed: the spectrum farthest in direction from the mean,
+        # rather than an arbitrary pixel
         centroid = Xn.mean(axis=0)
         centroid /= np.linalg.norm(centroid)
         start = int(np.argmin(Xn @ centroid))
@@ -142,17 +117,12 @@ def _farthest_indices(Xn, k, start=None):
 
 def select_spectra(Xn, k, seed=0, random_frac=0.3):
     '''
-    Pick k spectra from L2-normalised Xn (N, L).
+    Pick k spectra from L2-normalised Xn (N, L), returning row indices.
 
-    (1 - random_frac)*k spectra come from farthest-point sampling and the
-    remaining random_frac*k are drawn uniformly. The random part matters: pure
-    extreme-point coverage omits the interior, and EDAA picks its best restart
-    by reconstruction residual over the subset, so a hull-only subset makes that
+    (1 - random_frac)*k come from farthest-point sampling and the rest are drawn
+    uniformly. The random part matters: EDAA picks its best restart by
+    reconstruction residual over the subset, so a hull-only subset makes that
     criterion unrepresentative of the scene.
-
-    Returns
-    -------
-    (k,) int array of row indices into Xn.
     '''
     N = Xn.shape[0]
     k = min(k, N)
