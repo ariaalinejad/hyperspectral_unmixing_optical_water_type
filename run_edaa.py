@@ -1,4 +1,5 @@
 # %% imports
+import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
 import numpy as np
 import os
@@ -30,19 +31,91 @@ data_path = config.product_path(config.product)
 # False reuses the saved endmembers instead of re-fitting. The load is refused if
 # the file does not match the current settings, so a stale file cannot silently
 # produce wrong maps.
-recompute_endmembers = False
-
-# Grey levels for the context image the abundance maps are drawn over, applied in
-# order so cloud over land renders as cloud. Everything else, usable water
-# included, keeps `no_data_shade` since the abundances cover it.
-backdrop_flag_shades = {'LAND': 0.45, 'CLDICE': 1.0}
-no_data_shade = 0.1
+recompute_endmembers = True
 
 # write every figure to config.figure_dir as well as showing it
 save_figures = True
 
 np.random.seed(config.random_seed)
+# %% temp functions
 
+column_width_in = config.column_width_in
+
+def archetype_names(p, labels=None):
+    '''
+    Display names for p archetypes: an explicit `labels`, else the poster names
+    in config, else AA_1 ... AA_p.
+
+    Centralised because a figure titled "AA_2" and a caption calling the same
+    thing "clear water" is how a poster loses its reader. config.archetype_names
+    is only used when its length matches the fit, so changing n_components
+    cannot silently mislabel every panel.
+    '''
+    if labels is not None:
+        return list(labels)
+    configured = getattr(config, 'archetype_names', None)
+    if configured and len(configured) == p:
+        return list(configured)
+    return [f'AA_{k + 1}' for k in range(p)]
+
+
+def _names(results, labels):
+    '''Archetype names for a results list.'''
+    return archetype_names(results[0]['abundances'].shape[0], labels)
+
+
+def _scene_means(results):
+    '''
+    Mean abundance per scene (n, p), raw and scaled by each archetype's maximum,
+    plus the polar angles and their closed form for the radar plots.
+
+    Scaling per axis is what makes the radars readable: raw mean abundances all
+    sit near 1/p and the polygons would be indistinguishable. After scaling, 1.0
+    means "the scene where this water type was most prevalent".
+    '''
+    p = results[0]['abundances'].shape[0]
+    means = np.array([r['abundances'].mean(axis=1) for r in results])
+    scaled = means / means.max(axis=0, keepdims=True)
+    angles = np.linspace(0, 2 * np.pi, p, endpoint=False)
+    return means, scaled, angles, np.concatenate([angles, angles[:1]])
+
+def plot_scene_small_multiples(results, labels=None):
+    '''
+    One small radar per scene, since ten overlaid polygons are unreadable.
+
+    The dashed grey reference is the mean across scenes, so a scene's departure
+    from typical composition is visible without cross-referencing the others.
+    '''
+    names = _names(results, labels)
+    _, scaled, angles, closed = _scene_means(results)
+    colours = plt.cm.turbo(np.linspace(0, 1, len(results)))
+
+    columns = min(5, len(results))
+    rows = -(-len(results) // columns)
+    fig, axes = plt.subplots(rows, columns,
+                             figsize=(column_width_in,
+                                      0.25 * column_width_in * rows),
+                             subplot_kw={'projection': 'polar'}, squeeze=False,
+                             layout='constrained')
+    reference = np.concatenate([scaled.mean(axis=0), scaled.mean(axis=0)[:1]])
+    for i, result in enumerate(results):
+        axis = axes[i // columns, i % columns]
+        axis.plot(closed, reference, color='0.75', lw=1, ls='--')
+        values = np.concatenate([scaled[i], scaled[i, :1]])
+        axis.plot(closed, values, color=colours[i], lw=1.8)
+        axis.fill(closed, values, color=colours[i], alpha=0.25)
+        axis.set_title(result['label'], fontsize=15, pad=14)
+        # only the AA-n prefix fits round a small radar; the full name is in the
+        # legend of the archetype-spectra panel
+        axis.set_xticks(angles, [n.split()[0] for n in names], fontsize=11)
+        axis.set_yticklabels([])
+        axis.set_ylim(0, 1)
+        axis.grid(alpha=0.4)
+    for i in range(len(results), rows * columns):
+        axes[i // columns, i % columns].axis('off')
+    fig.suptitle('Scene compositions')
+    fig.tight_layout()
+    return fig
 # %% functions
 
 def flag_bits(flags_da):
@@ -149,6 +222,9 @@ def unmix_scene(filepath, model, endmembers):
         'spectral_residual': difference.mean(axis=1),
         'abundance_map': _scatter(A.T, valid_indices, shape),
         'residual_map': _scatter(residuals, valid_indices, shape),
+        # the maps are swath-indexed, so they are only placeable with these
+        'latitude': pace_xr['latitude'].values,
+        'longitude': pace_xr['longitude'].values,
     }
 
 
@@ -244,28 +320,6 @@ def load_constituents(filename, wavelength=config.constituent_wavelength):
     return selected
 
 
-def scene_backdrop(filepath):
-    '''
-    Grey-scale context image for the abundance maps, built from `l2_flags` alone:
-    land grey, cloud white, everything else dark.
-
-    Returns an (n_lines, n_pixels) float array in [0, 1], or None if the scene
-    carries no l2_flags field.
-    '''
-    ds = xr.open_dataset(filepath)
-    if 'l2_flags' not in ds:
-        return None
-
-    name_to_bit = flag_bits(ds['l2_flags'])
-    values = ds['l2_flags'].values
-
-    backdrop = np.full(values.shape, no_data_shade, dtype=np.float32)
-    for name, shade in backdrop_flag_shades.items():
-        if name in name_to_bit:
-            backdrop[(values & int(name_to_bit[name])) != 0] = shade
-    return backdrop
-
-
 def save_endmembers(path, endmembers, wavelengths, scenes):
     """
     Persist the fit together with the settings it depends on. Endmembers are only
@@ -316,65 +370,105 @@ def load_endmembers(path):
 
 def plot_analysis(label, results, components, wavelengths, residual_high=None):
     '''
-    Endmember loadings, then one figure per scene holding that scene's abundance
-    maps plus its reconstruction residual as a final panel.
+    The archetype spectra, then one figure per scene holding that scene's
+    abundance maps plus its reconstruction residual as a final panel.
 
     The residual panel is what makes the maps readable: a region can look
     confidently assigned to one archetype while being poorly reconstructed by all
     of them, and only the residual shows it.
+
+    Maps are regridded from swath geometry onto the shared config.roi_box grid
+    and drawn north-up over coastlines -- see visualize_owt.regrid_to_roi.
     '''
-    # ceil division, so an odd number of components still gets enough axes
-    n_rows = -(-n_components // 2)
+    # three map columns are too narrow for the full names
+    names = vo.archetype_short_names(n_components)
 
-    fig, ax = plt.subplots(n_rows, 2, figsize=(10, 3 * n_rows), squeeze=False)
-    for i in range(n_components):
-        ax.flatten()[i].plot(wavelengths, components[i])
-        ax.flatten()[i].set_title(f"{label} Component {i+1}")
-        ax.flatten()[i].set_xlabel('Wavelength (nm)')
-        ax.flatten()[i].set_ylabel('Component')
-        ax.flatten()[i].grid()
-    for i in range(n_components, n_rows * 2):
-        ax.flatten()[i].axis('off')
-    plt.tight_layout()
-    vo.save_figure(fig, f"{label}_endmember_loadings.png")
+    vo.save_figure(vo.plot_endmember_overlay(components, wavelengths),
+                   f"{label}_endmember_loadings.png")
     plt.show()
-
 
     cmap = plt.get_cmap('viridis').copy()
     cmap.set_bad(alpha=0)
     residual_cmap = plt.get_cmap('magma').copy()
     residual_cmap.set_bad(alpha=0)
 
-    # one extra panel for the residual, so the grid grows by one
+    # one extra panel for the residual, so the grid grows by one. Three
+    # columns rather than two: the resulting landscape figure fits a poster
+    # column at roughly a third of the height a 2-wide grid needs.
+    #
+    # Every panel is drawn on the same projected ROI extent rather than on the
+    # granule's own pixel indices, so panels are comparable within a scene and
+    # between scenes -- the swaths differ in shape, footprint and orientation.
     n_panels = n_components + 1
-    map_rows = -(-n_panels // 2)
+    map_cols = 3
+    map_rows = -(-n_panels // map_cols)
+
+    projection = vo.map_projection()
 
     for result in results:
-        backdrop = scene_backdrop(os.path.join(data_path, result['filename']))
+        # abundances and residual regridded together, so one binning pass places
+        # every panel on exactly the same cells and the residual panel lines up
+        # with the abundance panels pixel for pixel
+        stacked = np.concatenate(
+            [result['abundance_map'], result['residual_map'][:, :, None]], axis=2)
+        gridded, extent = vo.regrid_to_roi(stacked, result['latitude'],
+                                           result['longitude'])
 
-        fig, ax = plt.subplots(map_rows, 2, figsize=(9, 4 * map_rows),
-                               sharex=True, sharey=True, squeeze=False)
+        # constrained layout, because the shared colourbars below span several
+        # axes and tight_layout cannot place those
+        fig, ax = plt.subplots(map_rows, map_cols,
+                               figsize=(2*vo.column_width_in,1.8*
+                                        vo.map_row_height_in() * map_rows),
+                               squeeze=False, layout='constrained',
+                               subplot_kw={'projection': projection})
+        abundance_im = None
         for i in range(n_panels):
             axis = ax.flatten()[i]
-            if backdrop is not None:
-                axis.imshow(backdrop, cmap='gray', vmin=0, vmax=1)
+            # No per-panel graticule labels. Six panels each carrying lon/lat
+            # ticks spend more of the figure on repeated numbers than on maps,
+            # and labelling just one makes that panel a different size from the
+            # rest, which constrained layout resolves by eating its neighbour's
+            # title. The ROI is stated once in the suptitle instead, and the
+            # coastline is what a reader actually navigates by.
+            vo.setup_map_axis(axis)
+            # the raster is plate carree (regular lon/lat) even though the axes
+            # are conic -- imshow's transform is what reprojects it
+            common = dict(extent=extent, transform=ccrs.PlateCarree(),
+                          origin='upper', zorder=2, interpolation='nearest')
             if i < n_components:
-                im = axis.imshow(np.ma.masked_invalid(result['abundance_map'][:, :, i]),
-                                 cmap=cmap, vmin=0, vmax=1)
-                axis.set_title(f"{label} abundance {i+1}")
+                abundance_im = axis.imshow(
+                    np.ma.masked_invalid(gridded[:, :, i]),
+                    cmap=cmap, vmin=0, vmax=1, **common)
+                axis.set_title(names[i])
             else:
-                im = axis.imshow(np.ma.masked_invalid(result['residual_map']),
-                                 cmap=residual_cmap, vmin=0, vmax=residual_high)
-                axis.set_title(f"residual  median "
-                               f"{np.median(result['residuals']):.4f}")
-            fig.colorbar(im, ax=axis)
-        for i in range(n_panels, map_rows * 2):
+                residual_im = axis.imshow(np.ma.masked_invalid(gridded[:, :, -1]),
+                                          cmap=residual_cmap, vmin=0,
+                                          vmax=residual_high, **common)
+                axis.set_title(f"residual")
+                # axis.set_title(f"residual  median "
+                #                f"{np.median(result['residuals']):.3f}")
+                # horizontal, under its own panel: a second vertical bar landed
+                # in the same column as the shared one below and overlapped it
+                fig.colorbar(residual_im, ax=axis, location='bottom',
+                             fraction=0.05, pad=0.02, label='residual')
+        for i in range(n_panels, map_rows * map_cols):
             ax.flatten()[i].axis('off')
-        plt.suptitle(f"{label} - {result['label']}")
-        plt.tight_layout()
+
+        # one bar for all five abundance panels: they share the 0-1 scale, so
+        # five identical colourbars were spending a quarter of the figure
+        # restating it
+        if abundance_im is not None:
+            fig.colorbar(abundance_im,
+                         ax=[ax.flatten()[i] for i in range(n_components)],
+                         fraction=0.046, shrink=0.6, label='abundance')
+
+        extent_label = ''
+        if config.roi_box is not None:
+            lon0, lon1, lat0, lat1 = config.roi_box
+            extent_label = f"   {lat0:.0f}-{lat1:.0f}N, {lon0:.0f}-{lon1:.0f}E"
+        fig.suptitle(f"{label} - {result['label']}{extent_label}")
         vo.save_figure(fig, f"abundances/{label}_{result['label']}_abundance_maps.png")
         plt.show()
-
 
 # %% load data
 
@@ -450,7 +544,7 @@ else:
 print("unmixing every water pixel in each processed scene...")
 results = [r for r in (unmix_scene(filepath, model, endmembers)
                        for filepath in processed_filepaths) if r is not None]
-names = [f'AA_{k + 1}' for k in range(n_components)]
+names = vo.archetype_names(n_components)
 
 # %% interpret the archetypes
 
@@ -465,6 +559,10 @@ labels = ie.label_archetypes(rho, present, shapes)
 
 # %% plot
 
+# fonts at their printed size, for figures placed on the A0 poster
+vo.apply_poster_style()
+
+
 def show(fig, name):
     '''Display a figure, and save it when `save_figures` is set.'''
     if fig is None:
@@ -475,8 +573,8 @@ def show(fig, name):
 
 
 # the endmember loadings and per-scene abundance maps
-plot_analysis('EDAA', results, endmembers.T, wavelengths,
-              residual_high=vo.residual_scale(results))
+# plot_analysis('EDAA', results, endmembers.T, wavelengths,
+            #   residual_high=vo.residual_scale(results))
 
 # 1. what each archetype is made of
 show(vo.plot_constituent_heatmap(rho, present, counts, names),
@@ -487,5 +585,23 @@ show(vo.plot_constituent_violins(results, names), '1b_constituent_violin_plots.p
 show(vo.plot_spectral_residual(results, wavelengths), '2c_spectral_residual.png')
 
 # 3. how composition varies between scenes
-show(vo.plot_scene_small_multiples(results, names),
-     '3c_scene_composition_small_multiples.png')
+# show(plot_scene_small_multiples(results, names),
+    #  '3c_scene_composition_small_multiples.png')
+# show(vo.plot_scene_small_multiples(results, names),
+    #  '3c_scene_composition_small_multiples.png')
+
+
+# %% summary
+
+# The numbers a talk or a poster caption actually quotes, printed once so they
+# are not read off a figure by eye.
+pooled_residuals = np.concatenate([r['residuals'] for r in results])
+print(f'\n{len(results)} scenes, {pooled_residuals.size:,} unmixed pixels')
+print(f'{"scene":>12}{"pixels":>12}{"median":>10}{"p90":>10}')
+for result in results:
+    print(f'{result["label"]:>12}{result["residuals"].size:>12,}'
+          f'{np.median(result["residuals"]):>10.4f}'
+          f'{np.percentile(result["residuals"], 90):>10.4f}')
+print(f'{"ALL":>12}{pooled_residuals.size:>12,}'
+      f'{np.median(pooled_residuals):>10.4f}'
+      f'{np.percentile(pooled_residuals, 90):>10.4f}')

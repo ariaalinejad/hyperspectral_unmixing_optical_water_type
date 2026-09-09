@@ -17,6 +17,7 @@ base_path = '/home/ariaa/smallSatLab/data/PACE'
 # Per target: the dataset directory, the point a granule must contain, the ROI
 # box granules are ranked on and cropped to, and the dates to pull.
 # roi_box is (lon_min, lon_max, lat_min, lat_max); None ranks on cloud alone.
+
 targets = {
     'belgium': {
         'dirname': 'belguim_owt_dataset',
@@ -36,7 +37,8 @@ targets = {
         'dirname': 'baltic_sea_owt_dataset',
         'latitude': 55.0,
         'longitude': 13.0,
-        'roi_box': (9.0, 30.0, 53.0, 66.0),
+        'roi_box': (4.0, 30.0, 53.0, 61.0),
+        # 'roi_box': (9.0, 30.0, 53.0, 66.0),
         'dates': [f'2025-{m:02d}-01' for m in range(2, 12)],
     },
 }
@@ -78,7 +80,11 @@ products = {
 
 # Suites pulled per granule. The first drives granule selection; the rest are
 # matched to it by timestamp, so all describe the same pixels.
-download_products = ['AOP', 'IOP', 'BGC']
+#
+# SFREFL is here for the quicklook RGB only -- nothing is fitted on it. Because
+# it is matched to the same granule as AOP, each RGB shows exactly the scene its
+# abundance maps were unmixed from.
+download_products = ['AOP', 'IOP', 'BGC', 'SFREFL']
 
 
 # %% constituents
@@ -132,6 +138,22 @@ save_reject_flags = [
     'PRODFAIL',     # product generation failure
 ]
 
+# Per-product override of save_reject_flags, for suites where the default list
+# is the wrong question. SFREFL exists to produce a true-colour backdrop, and
+# land and cloud are the context that makes one readable -- masking them leaves
+# a Baltic scene 75% black. SFREFL is a land-oriented product anyway, so its
+# rhos over land is a valid retrieval rather than something to throw away.
+# Only the flags meaning no retrieval exists at all are kept here.
+product_reject_flags = {
+    'SFREFL': ['ATMFAIL', 'BOWTIEDEL', 'PRODFAIL'],
+}
+
+
+def reject_flags_for(product):
+    '''Ingest reject list for one suite, falling back to save_reject_flags.'''
+    return product_reject_flags.get(product, save_reject_flags)
+
+
 # Excluded from *training* only -- these pixels have a retrieval, but a degraded
 # one. Archetypes are extreme points of the data cloud, so a contaminated
 # spectrum would be picked as a vertex and corrupt the whole set. They are still
@@ -170,14 +192,46 @@ binning_factor = 4
 
 n_components = 5            # number of archetypes to extract
 n_scenes = 10                # number of scenes to fit on
-num_pixels_per_scene = 500  # training spectra kept per scene
+num_pixels_per_scene = 5000  # training spectra kept per scene
 selection_seed = 42
 random_seed = 42
 
 # solver settings, shared so a loaded fit is applied by the same solver that made it
-edaa_kwargs = dict(M=10, T=30, K1=10, K2=10, AA_init=True)
+# edaa_kwargs = dict(M=10, T=30, K1=10, K2=10, AA_init=True)
+edaa_kwargs = dict(M=200, T=50, K1=30, K2=30, AA_init=True)
 # values used in Joe's paper: p=4 endmembers, with M = 200 runs,T = 50 outer iterations for each run, and K1 = K2 = 30 in-ner iterations
 
 _here = os.path.dirname(os.path.abspath(__file__))
 endmember_path = os.path.join(_here, 'endmembers.npz')
 figure_dir = '/home/ariaa/smallSatLab/output_figures/unmixing_for_owt/'
+
+
+# %% presentation
+
+# Short display names for the archetypes, in fit order. Used for figure titles,
+# legends and tick labels; None falls back to AA_1 ... AA_p. These are editorial
+# readings of the correlation table rather than something the fit produces, so
+# they live here -- change them once and every figure follows.
+archetype_names = [
+    'AA-1',
+    'AA-2',
+    'AA-3',
+    'AA-4',
+    'AA-5',
+]
+
+# Where a panel is too narrow for the full name -- the 3-wide abundance map
+# grid, radar axes -- these are used instead.
+archetype_short_names = [
+    'AA-1',
+    'AA-2',
+    'AA-3',
+    'AA-4',
+    'AA-5',
+]
+
+# Figures are authored at their final printed size, so a font set to 14 here
+# prints as a true 14 pt on the poster and dpi is the only scaling left. One A0
+# poster column is 245 mm wide.
+column_width_in = 245 / 25.4
+figure_dpi = 300

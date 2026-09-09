@@ -16,6 +16,10 @@ import config
 target = config.target
 products = config.products
 download_products = config.download_products
+
+# The suite the quicklook RGB is rendered from. SFREFL keeps land and cloud, so
+# it gives a readable scene; AOP is the fallback when SFREFL was not pulled.
+rgb_product = 'SFREFL' if 'SFREFL' in download_products else 'AOP'
 save_reject_flags = config.save_reject_flags
 target_latitude = config.target_latitude
 target_longitude = config.target_longitude
@@ -27,7 +31,7 @@ figure_dir = config.figure_dir
 # set True to re-process granules whose *_water.nc output already exists. Needed
 # whenever save_reject_flags changes, since the saved output depends on it.
 # NB: set back to False once done, otherwise every run re-pulls ~750 MB/granule.
-overwrite_existing = False
+overwrite_existing = True
 
 # %% functions
 
@@ -145,8 +149,16 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
     Build a boolean "usable water" mask for a PACE OCI L2 file using the standard
     ocean-color `l2_flags` bitmask stored in the `geophysical_data` group.
 
-    A pixel is kept if none of the bits named in `reject_flags` are set. If roi_box
-    is given, only the spatial region within that bounding box is kept.
+    A pixel is kept if none of the bits named in `reject_flags` are set, and, if
+    `roi_box` is given, only if it also falls inside that box.
+
+    The ROI is enforced two ways, and it needs both. `roi_slice` is the smallest
+    rectangle of rows and columns holding the in-ROI pixels, which is what keeps
+    the saved arrays small. But a swath is a skewed parallelogram in lon/lat, so
+    that rectangle is much wider than the box -- cropping a Baltic granule to a
+    9-30E ROI this way left pixels out to 33E. So the per-pixel ROI test is also
+    folded into `water_mask`, which is what actually guarantees that nothing
+    outside the box survives.
 
     Flag names are resolved against the file's own `flag_meanings` / `flag_masks`
     attributes, so any name not present in this product is skipped with a warning.
@@ -170,7 +182,8 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
     l2_flags : numpy.ndarray of int32
         The raw flag field.
     roi_slice : tuple of slices, or None
-        Row and column slices to extract only the ROI region from the full granule.
+        Row and column slices bounding the ROI region of the full granule. Both
+        `water_mask` and `l2_flags` are already cropped to it.
     '''
 
     if isinstance(pace_full_file, (list, tuple)):
@@ -183,6 +196,7 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
         flag_masks = np.asarray(flags_var.flag_masks)
 
         roi_slice = None
+        roi_mask = None
         if roi_box is not None:
             latitude = np.asarray(ds.groups['navigation_data'].variables['latitude'][:])
             longitude = np.asarray(ds.groups['navigation_data'].variables['longitude'][:])
@@ -199,7 +213,12 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
                 col_slice = slice(cols.min(), cols.max() + 1)
                 roi_slice = (row_slice, col_slice)
 
+                # crop the mask alongside the flags, so the two stay aligned and
+                # the mask can be combined with the flag test below
                 l2_flags = l2_flags[roi_slice]
+                roi_mask = roi_mask[roi_slice]
+            else:
+                roi_mask = None
 
     name_to_bit = dict(zip(flag_meanings, flag_masks))
 
@@ -215,6 +234,11 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
 
     water_mask = (l2_flags & reject_bits) == 0
 
+    # the corners of the cropping rectangle that lie outside the box -- without
+    # this the saved granule reaches well beyond the ROI it was cropped to
+    if roi_mask is not None:
+        water_mask &= roi_mask
+
     if verbose:
         total = l2_flags.size
         print(f'[INFO] - flag breakdown (fraction of scene set, before combining):')
@@ -222,6 +246,8 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
             if flag in name_to_bit:
                 frac = ((l2_flags & int(name_to_bit[flag])) != 0).mean()
                 print(f'           {flag:<12s} {100 * frac:6.2f}%')
+        if roi_mask is not None:
+            print(f'           {"outside ROI":<12s} {100 * (~roi_mask).mean():6.2f}%')
         print(f'[INFO] - kept {water_mask.sum()} / {total} pixels '
               f'({100 * water_mask.mean():.2f}%) as usable water')
 
@@ -229,7 +255,8 @@ def extract_water_pixels(pace_full_file, reject_flags=save_reject_flags, roi_box
 
 
 def save_masked_reflectance(pace_full_file, water_mask, product, l2_flags=None,
-                            roi_slice=None, output_dir=None, complevel=4):
+                            roi_slice=None, output_dir=None, complevel=4,
+                            reject_flags=None):
     '''
     Extract the geophysical variables of interest from a PACE OCI L2 file, apply
     the water mask (rejected pixels set to NaN), and write the result to a
@@ -317,7 +344,9 @@ def save_masked_reflectance(pace_full_file, water_mask, product, l2_flags=None,
                 'longitude': (longitude.dims, longitude.values),
             },
         )
-        out_ds.attrs['reject_flags'] = ' '.join(save_reject_flags)
+        # what was actually applied, which is not save_reject_flags for every
+        # suite -- a file that misreports its own mask is very hard to debug
+        out_ds.attrs['reject_flags'] = ' '.join(reject_flags or save_reject_flags)
         out_ds.attrs['product'] = product
 
         for dim in band_dims:
@@ -354,46 +383,81 @@ def save_masked_reflectance(pace_full_file, water_mask, product, l2_flags=None,
 
 def plot_rgb_composite(water_nc_file, figure_dir, bands_nm=(645.0, 555.0, 440.0),
                        high_pct=99.0, gamma=0.5):
-    '''
-    Quicklook RGB of a saved AOP scene, shown and written next to the data.
+    """
+    True-colour quicklook of a saved scene, regridded onto the ROI and drawn on
+    the same projection as the abundance maps.
 
-    Rrs at 645/555/440 nm is the usual OCI true-colour triple. All three channels
-    share one scale, running from 0 to the `high_pct` percentile over the whole
-    cube -- 0 is the physically right floor for a reflectance, and a shared
-    ceiling keeps the channels' relative magnitudes, which is what carries the
-    colour. Stretching each channel to its own range instead makes CDOM-rich
-    water come out violet, by lifting the genuinely dark blue band to match green.
+    Projected rather than plotted on pixel indices, for the reasons in
+    working-notes/design_notes.md: an OCI swath is stored south-to-north and
+    skewed in lon/lat, so a raw imshow comes out upside down and on a different
+    frame for every granule. Sharing `visualize_owt`'s grid means an RGB and its
+    abundance panels line up cell for cell and can be read side by side.
+
+    645/555/440 nm is the usual OCI true-colour triple. All three channels share
+    one scale, from 0 to the `high_pct` percentile over the whole cube -- 0 is
+    the physically right floor for a reflectance, and a shared ceiling keeps the
+    channels' relative magnitudes, which is what carries the colour. Stretching
+    each channel to its own range instead makes CDOM-rich water come out violet,
+    by lifting the genuinely dark blue band to match green.
 
     `gamma` < 1 then lifts the mid-tones. Water is dark, so without it the scene
-    is nearly black; it is the difference between a flat wash and being able to
-    see blooms and sediment plumes.
+    is nearly black.
 
-    Masked pixels (land, cloud, failed retrievals) are NaN in the saved file and
-    render black.
-    '''
+    Works on SFREFL (`rhos`) or AOP (`Rrs`). SFREFL is the better source: it is
+    downloaded keeping land and cloud (config.product_reject_flags), so the
+    result is a readable scene rather than a ribbon of water on black.
+    """
+    import cartopy.crs as ccrs
+
+    import visualize_owt as vo
+
     ds = xr.open_dataset(water_nc_file)
+    variable = 'rhos' if 'rhos' in ds else 'Rrs'
     wavelengths = ds['wavelength_3d'].values
 
-    rgb = np.stack([ds['Rrs'].values[:, :, int(np.argmin(np.abs(wavelengths - nm)))]
-                    for nm in bands_nm], axis=-1)
+    bands = [int(np.argmin(np.abs(wavelengths - nm))) for nm in bands_nm]
+    rgb = ds[variable].values[:, :, bands]
 
-    finite = np.isfinite(rgb)
-    high = np.nanpercentile(rgb[finite], high_pct) if finite.any() else 1.0
-    out = np.clip(rgb / high, 0, 1) ** gamma if high > 0 else np.zeros_like(rgb)
-    out[~finite] = 0.0
+    # regrid before stretching, so the percentile is taken over the pixels that
+    # actually appear on the map rather than over ones the ROI will discard
+    gridded, extent = vo.regrid_to_roi(rgb, ds['latitude'].values,
+                                       ds['longitude'].values)
+
+    finite = np.isfinite(gridded)
+    high = np.nanpercentile(gridded[finite], high_pct) if finite.any() else 1.0
+    out = np.clip(gridded / high, 0, 1) ** gamma if high > 0 else np.zeros_like(gridded)
+
+    # imshow needs RGBA to leave unobserved cells transparent; painting them
+    # black instead would hide the coastline the axes draws underneath
+    rgba = np.zeros(out.shape[:2] + (4,))
+    rgba[:, :, :3] = np.nan_to_num(out)
+    rgba[:, :, 3] = finite.any(axis=2)
 
     base = os.path.basename(water_nc_file).replace('_water.nc', '')
-    plt.figure(figsize=(8, 8))
-    plt.title(f'RGB {"/".join(f"{nm:.0f}" for nm in bands_nm)} nm\n{base}', fontsize=9)
-    plt.imshow(out)
-    plt.axis('off')
-    plt.tight_layout()
+    # a single map, so graticule labels are safe here -- the constrained-layout
+    # clash that keeps them off the abundance grids needs neighbouring panels
+    # explicit margins rather than constrained layout: cartopy draws graticule
+    # labels outside the axes, which constrained layout does not account for --
+    # and saving tight to recover them crops them mid-digit instead
+    fig, axis = plt.subplots(figsize=(vo.column_width_in * 0.6,
+                                      vo.map_row_height_in(cols=1.7)),
+                             subplot_kw={'projection': vo.map_projection()})
+    fig.subplots_adjust(left=0.11, right=0.98, bottom=0.10, top=0.82)
+    vo.setup_map_axis(axis, labels=True)
+    axis.imshow(rgba, extent=extent, transform=ccrs.PlateCarree(),
+                origin='upper', zorder=2, interpolation='nearest')
+    # suptitle rather than set_title: a GeoAxes is resized to its projection's
+    # aspect after the title is placed, which leaves an axes title stranded
+    # outside the saved figure
+    fig.suptitle(f'{variable} RGB {"/".join(f"{nm:.0f}" for nm in bands_nm)} nm\n{base}',
+                 fontsize=10)
 
     rgb_dir = os.path.join(figure_dir, 'rgb')
     os.makedirs(rgb_dir, exist_ok=True)
     rgb_path = os.path.join(rgb_dir, f'{base}_rgb.png')
-    plt.savefig(rgb_path, dpi=130, bbox_inches='tight')
+    fig.savefig(rgb_path, dpi=config.figure_dpi)
     plt.show()
+    plt.close(fig)
     print(f'[INFO] - Saved RGB composite to {rgb_path}')
     return rgb_path
 
@@ -463,8 +527,11 @@ def main():
             # data. The three share a granule grid so the slices come out
             # identical, and doing it per product keeps every file internally
             # consistent without plumbing a slice between them.
-            water_mask, l2_flags, roi_slice = extract_water_pixels(full_pace_file,
-                                                                   roi_box=roi_box)
+            # SFREFL keeps land and cloud, the science suites do not -- see
+            # config.product_reject_flags
+            water_mask, l2_flags, roi_slice = extract_water_pixels(
+                full_pace_file, reject_flags=config.reject_flags_for(product),
+                roi_box=roi_box)
             if product == lead_product:
                 plt.figure()
                 plt.title(f'Water Mask for {filename}')
@@ -472,12 +539,13 @@ def main():
                 plt.colorbar()
                 plt.show()
 
-            output_path = save_masked_reflectance(full_pace_file, water_mask, product,
-                                                  l2_flags=l2_flags, roi_slice=roi_slice,
-                                                  output_dir=product_path)
+            output_path = save_masked_reflectance(
+                full_pace_file, water_mask, product, l2_flags=l2_flags,
+                roi_slice=roi_slice, output_dir=product_path,
+                reject_flags=config.reject_flags_for(product))
             print(f'[INFO] - Saved masked {product} to {output_path}')
 
-            if product == 'AOP':
+            if product == rgb_product:
                 plot_rgb_composite(output_path, figure_dir)
 
             # drop the full-size netcdf now that the compressed copy is saved

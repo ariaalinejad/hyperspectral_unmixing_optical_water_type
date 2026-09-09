@@ -15,6 +15,7 @@ dependencies = [
     "tqdm>=4.70.0",
     "scipy>=1.17.1",
     "setuptools<81",
+    "cartopy>=0.25.0",
 ]
 
 [tool.uv]
