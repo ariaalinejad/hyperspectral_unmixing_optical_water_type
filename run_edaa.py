@@ -573,8 +573,8 @@ def show(fig, name):
 
 
 # the endmember loadings and per-scene abundance maps
-# plot_analysis('EDAA', results, endmembers.T, wavelengths,
-            #   residual_high=vo.residual_scale(results))
+plot_analysis('EDAA', results, endmembers.T, wavelengths,
+              residual_high=vo.residual_scale(results))
 
 # 1. what each archetype is made of
 show(vo.plot_constituent_heatmap(rho, present, counts, names),
@@ -585,8 +585,8 @@ show(vo.plot_constituent_violins(results, names), '1b_constituent_violin_plots.p
 show(vo.plot_spectral_residual(results, wavelengths), '2c_spectral_residual.png')
 
 # 3. how composition varies between scenes
-# show(plot_scene_small_multiples(results, names),
-    #  '3c_scene_composition_small_multiples.png')
+show(plot_scene_small_multiples(results, names),
+     '3c_scene_composition_small_multiples.png')
 # show(vo.plot_scene_small_multiples(results, names),
     #  '3c_scene_composition_small_multiples.png')
 

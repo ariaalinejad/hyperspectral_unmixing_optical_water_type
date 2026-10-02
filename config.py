@@ -10,7 +10,7 @@ import os
 
 # %% target
 
-target = 'baltic_sea'   # 'belgium', 'mediterranean' or 'baltic_sea'
+target = 'baltic_sea'   # 'belgium', 'mediterranean', 'baltic_sea' or 'north_sea'
 
 base_path = '/home/ariaa/smallSatLab/data/PACE'
 
@@ -41,6 +41,13 @@ targets = {
         # 'roi_box': (9.0, 30.0, 53.0, 66.0),
         'dates': [f'2025-{m:02d}-01' for m in range(2, 12)],
     },
+    'north_sea': {
+        'dirname': 'north_sea_chattonella_bloom',
+        'latitude': 55.0,
+        'longitude': 3.0,
+        'roi_box': (-4.5, 16.0, 50.5, 61.0),
+        'dates': ['2025-04-01T10:48']
+    }
 }
 
 if target not in targets:
@@ -197,8 +204,8 @@ selection_seed = 42
 random_seed = 42
 
 # solver settings, shared so a loaded fit is applied by the same solver that made it
-# edaa_kwargs = dict(M=10, T=30, K1=10, K2=10, AA_init=True)
-edaa_kwargs = dict(M=200, T=50, K1=30, K2=30, AA_init=True)
+edaa_kwargs = dict(M=10, T=30, K1=10, K2=10, AA_init=True)
+# edaa_kwargs = dict(M=200, T=50, K1=30, K2=30, AA_init=True)
 # values used in Joe's paper: p=4 endmembers, with M = 200 runs,T = 50 outer iterations for each run, and K1 = K2 = 30 in-ner iterations
 
 _here = os.path.dirname(os.path.abspath(__file__))

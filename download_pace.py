@@ -33,6 +33,8 @@ figure_dir = config.figure_dir
 # NB: set back to False once done, otherwise every run re-pulls ~750 MB/granule.
 overwrite_existing = True
 
+exact_date = True # if True, only download granules that exactly match the requested date
+
 # %% functions
 
 def _granule_polygon(result):
@@ -476,7 +478,12 @@ def main():
     for date in date_list:
         year, month = int(date[:4]), int(date[5:7])
         last_day = calendar.monthrange(year, month)[1]
-        datetime_range_list.append((f'{year}-{month:02d}-01T00:00:01Z',
+        if exact_date:
+            day, hour = int(date[8:10]), int(date[11:13])
+            datetime_range_list.append((f'{year}-{month:02d}-{day}T{hour}:00:01Z',
+                                        f'{year}-{month:02d}-{day}T{hour}:59:59Z'))
+        else:
+            datetime_range_list.append((f'{year}-{month:02d}-01T00:00:01Z',
                                     f'{year}-{month:02d}-{last_day}T23:59:59Z'))
 
     # login to earthaccess
