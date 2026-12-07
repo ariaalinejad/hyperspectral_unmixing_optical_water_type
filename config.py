@@ -41,7 +41,7 @@ targets = {
         # 'roi_box': (9.0, 30.0, 53.0, 66.0),
         'dates': [f'2025-{m:02d}-01' for m in range(2, 12)],
     },
-    'north_sea': {
+    'north_sea': { # Pusedo Chattonella bloom
         'dirname': 'north_sea_chattonella_bloom',
         'latitude': 55.0,
         'longitude': 3.0,
