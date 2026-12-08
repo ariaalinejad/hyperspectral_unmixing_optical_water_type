@@ -8,11 +8,9 @@ subsample is dominated by the bulk of the distribution and rarely contains the e
 
 import numpy as np
 
-import config
-
 # %% preprocessing
 
-def band_mask(wavelengths, band_range=config.band_range):
+def band_mask(wavelengths, band_range=None):
     """Boolean mask over bands, keeping band_range inclusive. None keeps everything."""
     wavelengths = np.asarray(wavelengths)
     if band_range is None:
@@ -22,7 +20,7 @@ def band_mask(wavelengths, band_range=config.band_range):
 
 
 def filter_valid_spectra(X, wavelengths=None, swir_thresh=None, pct=(0.5, 99.5),
-                         band_range=config.band_range):
+                         band_range=None):
     '''
     Drop unusable spectra before selection or fitting. The bulk of the cloud and glint rejection is done upstream by the l2_flags mask in download_pace.py;
     this is the residual pass for what those flags miss.

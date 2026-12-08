@@ -8,9 +8,9 @@ import xarray as xr
 import config
 import interpret_endmembers as ie
 import visualize_owt as vo
-from edaa import BlindEDAA
-from spectra_selection import (band_mask, filter_valid_spectra, normalize,
-                               select_spectra)
+from common.edaa import BlindEDAA
+from common.spectra_selection import (band_mask, filter_valid_spectra, normalize,
+                                      select_spectra)
 
 # %% definitions and configurations
 

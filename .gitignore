@@ -222,3 +222,5 @@ __marimo__/
 figures/
 working-notes/
 endmembers.npz
+!poster/endmembers.npz
+journal/references/
